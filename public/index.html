@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ToDo Tracker (Flask)</title>
+  <link rel="stylesheet" href="/public/styles.css">
+</head>
+<body>
+  <main class="container">
+    <h1>ToDo Tracker</h1>
+
+    <form id="add-form" autocomplete="off">
+      <input id="new-title" type="text" placeholder="Add a new task" required />
+      <button type="submit">Add</button>
+    </form>
+
+    <div class="filter-container">
+      <div class="filters">
+        <button data-filter="all" class="active">All</button>
+        <button data-filter="active">Active</button>
+        <button data-filter="completed">Completed</button>
+      </div>
+
+      <div class="actions">
+        <button id="clear-completed" class="clear-btn">Clear Completed</button>
+        <button id="clear-all" class="clear-btn">Clear All</button>
+      </div>
+    </div>
+
+    <ul id="list"></ul>
+
+    <footer id="summary"></footer>
+  </main>
+
+  <script src="/public/app.js" defer></script>
+</body>
+</html>
