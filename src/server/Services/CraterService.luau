@@ -4,7 +4,10 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
+local TweenService = game:GetService("TweenService")
+
 local AlienConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"):WaitForChild("AlienConfig"))
+local BillboardConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("BillboardConfig"))
 local MineTargeting = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("MineTargeting"))
 local PlayerStateService = require(script.Parent:WaitForChild("PlayerStateService"))
 
@@ -35,8 +38,8 @@ local function getMeteorsFolder(): Folder
 	return folder
 end
 
-local function setBillboardText(part: BasePart, text: string)
-	local gui = part:FindFirstChild("Info")
+local function setBillboardText(part: BasePart, guiName: string, text: string)
+	local gui = part:FindFirstChild(guiName)
 	if gui and gui:IsA("BillboardGui") then
 		local label = gui:FindFirstChild("Label")
 		if label and label:IsA("TextLabel") then
@@ -45,29 +48,69 @@ local function setBillboardText(part: BasePart, text: string)
 	end
 end
 
-local function attachBillboard(part: BasePart, text: string, width: number, height: number, offsetY: number)
+local function attachBillboard(
+	part: BasePart,
+	guiName: string,
+	text: string,
+	width: number,
+	height: number,
+	offsetY: number,
+	maxDistance: number
+)
 	local gui = Instance.new("BillboardGui")
-	gui.Name = "Info"
+	gui.Name = guiName
 	gui.Adornee = part
 	gui.Size = UDim2.fromOffset(width, height)
 	gui.StudsOffset = Vector3.new(0, offsetY, 0)
-	gui.AlwaysOnTop = true
+	gui.AlwaysOnTop = false
+	gui.MaxDistance = maxDistance
+	gui.LightInfluence = 0
 	gui.Parent = part
 
 	local label = Instance.new("TextLabel")
 	label.Name = "Label"
 	label.BackgroundTransparency = 1
 	label.Size = UDim2.fromScale(1, 1)
-	label.Font = Enum.Font.GothamBold
+	label.Font = Enum.Font.GothamMedium
 	label.TextScaled = true
-	label.TextColor3 = Color3.new(1, 1, 1)
-	label.TextStrokeTransparency = 0.35
+	label.TextColor3 = Color3.fromRGB(236, 244, 255)
+	label.TextStrokeTransparency = 0.55
 	label.Text = text
 	label.Parent = gui
 end
 
-local function meteorLabel(def: AlienConfig.MeteorDef, hp: number): string
-	return string.format("%s\nHP %d/%d\nRequired Power %d", def.Name, math.max(hp, 0), def.MaxHP, def.MinPower)
+local function meteorDetailLabel(def: AlienConfig.MeteorDef, hp: number): string
+	return string.format("HP %d/%d  ·  Power %d", math.max(hp, 0), def.MaxHP, def.MinPower)
+end
+
+local function meteorMaterial(def: AlienConfig.MeteorDef): Enum.Material
+	if def.Name == "Iron Meteor" then
+		return Enum.Material.Metal
+	elseif def.Name == "Plasma Meteor" then
+		return Enum.Material.Neon
+	elseif def.Name == "Singularity Meteor" then
+		return Enum.Material.Foil
+	end
+	return Enum.Material.Slate
+end
+
+local function pulseMeteor(meteor: BasePart)
+	local originalSize = meteor.Size
+	local originalColor = meteor.Color
+	meteor.Color = Color3.fromRGB(255, 255, 255)
+	local grow = TweenService:Create(meteor, TweenInfo.new(0.07, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = originalSize * 1.12,
+	})
+	grow:Play()
+	grow.Completed:Connect(function()
+		if meteor.Parent == nil then
+			return
+		end
+		meteor.Color = originalColor
+		TweenService:Create(meteor, TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+			Size = originalSize,
+		}):Play()
+	end)
 end
 
 local function randomPointInCrater(meteorSize: number): Vector3
@@ -103,7 +146,7 @@ local function spawnMeteor()
 	meteor.Position = randomPointInCrater(def.Size)
 	meteor.Anchored = true
 	meteor.Color = toColor3(def.Color)
-	meteor.Material = Enum.Material.Slate
+	meteor.Material = meteorMaterial(def)
 	meteor:SetAttribute("MeteorType", def.Name)
 	meteor:SetAttribute("HP", def.MaxHP)
 	meteor:SetAttribute("MaxHP", def.MaxHP)
@@ -111,7 +154,24 @@ local function spawnMeteor()
 	meteor:SetAttribute("LuckBonus", def.LuckBonus)
 	meteor.Parent = getMeteorsFolder()
 
-	attachBillboard(meteor, meteorLabel(def, def.MaxHP), 200, 72, def.Size * 0.7 + 1.5)
+	attachBillboard(
+		meteor,
+		"NameTag",
+		def.Name,
+		BillboardConfig.NameWidth,
+		BillboardConfig.NameHeight,
+		def.Size * 0.55 + 1.1,
+		BillboardConfig.NameMaxDistance
+	)
+	attachBillboard(
+		meteor,
+		"Details",
+		meteorDetailLabel(def, def.MaxHP),
+		BillboardConfig.DetailWidth,
+		BillboardConfig.DetailHeight,
+		def.Size * 0.55 + 2.15,
+		BillboardConfig.DetailMaxDistance
+	)
 end
 
 local function fillCrater()
@@ -155,7 +215,15 @@ local function renderAlienInPod(player: Player, slot: number, alien: AlienConfig
 	body.CFrame = pod.CFrame * CFrame.new(0, 2.4 + diameter * 0.35, 0)
 	body.Parent = pod
 
-	attachBillboard(body, AlienConfig.FormatBillboard(alien), 240, 48, diameter * 0.7 + 1.2)
+	attachBillboard(
+		body,
+		"Info",
+		AlienConfig.FormatBillboard(alien),
+		BillboardConfig.AlienWidth,
+		BillboardConfig.AlienHeight,
+		diameter * 0.55 + 0.9,
+		BillboardConfig.AlienMaxDistance
+	)
 end
 
 local function restorePodVisuals(player: Player)
@@ -207,14 +275,14 @@ local function givePickaxe(player: Player)
 	local handle = Instance.new("Part")
 	handle.Name = "Handle"
 	handle.Size = Vector3.new(0.4, 3.2, 0.4)
-	handle.Color = Color3.fromRGB(90, 255, 140)
-	handle.Material = Enum.Material.Neon
+	handle.Color = Color3.fromRGB(92, 98, 112)
+	handle.Material = Enum.Material.Metal
 	handle.Parent = tool
 
 	local head = Instance.new("Part")
 	head.Name = "Head"
 	head.Size = Vector3.new(1.4, 0.4, 0.8)
-	head.Color = Color3.fromRGB(180, 255, 210)
+	head.Color = Color3.fromRGB(120, 255, 190)
 	head.Material = Enum.Material.Neon
 	head.CanCollide = false
 	head.Massless = true
@@ -251,7 +319,8 @@ local function collectMeteorCandidates(origin: Vector3): ({ MineTargeting.Candid
 	for _, child in getMeteorsFolder():GetChildren() do
 		if child:IsA("BasePart") then
 			local minPower = child:GetAttribute("MinPower")
-			if typeof(minPower) == "number" then
+			local hp = child:GetAttribute("HP")
+			if typeof(minPower) == "number" and typeof(hp) == "number" and hp > 0 then
 				local id = child.Name
 				table.insert(candidates, {
 					Id = id,
@@ -321,10 +390,11 @@ function CraterService.TryMine(player: Player)
 
 	local nextHp = hp - power
 	meteor:SetAttribute("HP", nextHp)
+	pulseMeteor(meteor)
 
 	local def = AlienConfig.GetMeteor(meteorType)
 	if def then
-		setBillboardText(meteor, meteorLabel(def, nextHp))
+		setBillboardText(meteor, "Details", meteorDetailLabel(def, nextHp))
 	end
 
 	if nextHp > 0 then
@@ -332,7 +402,12 @@ function CraterService.TryMine(player: Player)
 	end
 
 	local luck = if typeof(luckBonus) == "number" then luckBonus else 0
-	meteor:Destroy()
+	meteor:SetAttribute("HP", 0)
+	task.delay(0.08, function()
+		if meteor.Parent then
+			meteor:Destroy()
+		end
+	end)
 
 	local rolled = AlienConfig.RollAlien(luck, function()
 		return rng:NextNumber()
