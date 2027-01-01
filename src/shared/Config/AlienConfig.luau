@@ -70,6 +70,11 @@ AlienConfig.MeteorRespawnDelaySeconds = 1.5
 AlienConfig.OfflineCapSeconds = 8 * 60 * 60
 AlienConfig.PodCount = 4
 AlienConfig.PlotCount = 8
+AlienConfig.PodGlassSize = 3.4
+AlienConfig.VisualDiameterMin = 1.05
+AlienConfig.VisualDiameterMax = 2.7
+AlienConfig.MinAlienScale = 0.7
+AlienConfig.MaxAlienScale = 2.1 * 3.5
 
 AlienConfig.Tiers = {
 	{
@@ -279,6 +284,15 @@ end
 
 function AlienConfig.ComputeScale(tier: AlienTier, size: SizeDef): number
 	return tier.Scale * size.Scale
+end
+
+function AlienConfig.VisualDiameter(alienScale: number): number
+	local span = AlienConfig.MaxAlienScale - AlienConfig.MinAlienScale
+	local t = 0
+	if span > 0 then
+		t = math.clamp((alienScale - AlienConfig.MinAlienScale) / span, 0, 1)
+	end
+	return AlienConfig.VisualDiameterMin + t * (AlienConfig.VisualDiameterMax - AlienConfig.VisualDiameterMin)
 end
 
 function AlienConfig.BlendColor(base: RGB, tint: RGB, mutationName: string): RGB

@@ -5,6 +5,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 local AlienConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"):WaitForChild("AlienConfig"))
+local MineTargeting = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("MineTargeting"))
 local PlayerStateService = require(script.Parent:WaitForChild("PlayerStateService"))
 
 local CraterService = {}
@@ -145,7 +146,7 @@ local function renderAlienInPod(player: Player, slot: number, alien: AlienConfig
 	local body = Instance.new("Part")
 	body.Name = "AlienPlaceholder"
 	body.Shape = Enum.PartType.Ball
-	local diameter = 1.6 * alien.Scale
+	local diameter = AlienConfig.VisualDiameter(alien.Scale)
 	body.Size = Vector3.new(diameter, diameter, diameter)
 	body.Color = toColor3(alien.Color)
 	body.Material = Enum.Material.Neon
@@ -244,19 +245,24 @@ local function getRoot(player: Player): BasePart?
 	return nil
 end
 
-local function nearestMeteor(origin: Vector3): BasePart?
-	local best: BasePart? = nil
-	local bestDist = AlienConfig.MineRangeStuds
+local function collectMeteorCandidates(origin: Vector3): ({ MineTargeting.Candidate }, { [string]: BasePart })
+	local candidates: { MineTargeting.Candidate } = {}
+	local byId: { [string]: BasePart } = {}
 	for _, child in getMeteorsFolder():GetChildren() do
 		if child:IsA("BasePart") then
-			local dist = (child.Position - origin).Magnitude
-			if dist <= bestDist then
-				bestDist = dist
-				best = child
+			local minPower = child:GetAttribute("MinPower")
+			if typeof(minPower) == "number" then
+				local id = child.Name
+				table.insert(candidates, {
+					Id = id,
+					Distance = (child.Position - origin).Magnitude,
+					MinPower = minPower,
+				})
+				byId[id] = child
 			end
 		end
 	end
-	return best
+	return candidates, byId
 end
 
 function CraterService.TryMine(player: Player)
@@ -272,7 +278,25 @@ function CraterService.TryMine(player: Player)
 		return
 	end
 
-	local meteor = nearestMeteor(root.Position)
+	local power = PlayerStateService.GetMiningPower(player)
+	local candidates, meteorsById = collectMeteorCandidates(root.Position)
+	local pick = MineTargeting.Pick(candidates, AlienConfig.MineRangeStuds, power)
+	if pick.Kind == "none" then
+		return
+	end
+	if pick.Kind == "insufficient" then
+		print(
+			string.format(
+				"[Crater] %s needs MiningPower %s to mine nearby meteors (has %d)",
+				player.Name,
+				tostring(pick.RequiredPower),
+				power
+			)
+		)
+		return
+	end
+
+	local meteor = if pick.Id then meteorsById[pick.Id] else nil
 	if meteor == nil then
 		return
 	end
@@ -291,7 +315,6 @@ function CraterService.TryMine(player: Player)
 		return
 	end
 
-	local power = PlayerStateService.GetMiningPower(player)
 	if power < minPower then
 		return
 	end

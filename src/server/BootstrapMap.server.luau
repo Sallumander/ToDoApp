@@ -7,6 +7,7 @@ local AlienConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChil
 
 local CRATER_RADIUS = 42
 local PLOT_RING_RADIUS = 78
+local GROUND_SIZE = 240
 
 local function makePart(props: {
 	Name: string,
@@ -70,6 +71,23 @@ local function ensureBillboard(
 	label.Text = text
 	label.Parent = gui
 	return gui
+end
+
+local function ensureGround()
+	if Workspace:FindFirstChild("Ground") then
+		return
+	end
+
+	-- Solid floor under the whole graybox so walking from any plot to the crater never drops into the void.
+	-- Plot floors sit at Y=1; this slab top is Y=0.5, a single step down.
+	makePart({
+		Name = "Ground",
+		Size = Vector3.new(GROUND_SIZE, 2, GROUND_SIZE),
+		CFrame = CFrame.new(0, -0.5, 0),
+		Color = Color3.fromRGB(22, 24, 32),
+		Material = Enum.Material.Slate,
+		Parent = Workspace,
+	})
 end
 
 local function ensureCrater()
@@ -194,6 +212,7 @@ local function ensurePlot(index: number)
 end
 
 local function ensureMap()
+	ensureGround()
 	ensureCrater()
 	if Workspace:FindFirstChild("BasePlots") == nil then
 		local folder = Instance.new("Folder")
