@@ -1,0 +1,360 @@
+--!strict
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+
+local AlienConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"):WaitForChild("AlienConfig"))
+local PlayerStateService = require(script.Parent:WaitForChild("PlayerStateService"))
+
+local CraterService = {}
+
+local started = false
+local rng = Random.new()
+local lastSwing: { [Player]: number } = {}
+local meteorSerial = 0
+
+local function toColor3(color: AlienConfig.RGB): Color3
+	return Color3.fromRGB(color.R, color.G, color.B)
+end
+
+local function getCrater(): Folder
+	return Workspace:WaitForChild("Crater") :: Folder
+end
+
+local function getMeteorsFolder(): Folder
+	local crater = getCrater()
+	local existing = crater:FindFirstChild("Meteors")
+	if existing and existing:IsA("Folder") then
+		return existing
+	end
+	local folder = Instance.new("Folder")
+	folder.Name = "Meteors"
+	folder.Parent = crater
+	return folder
+end
+
+local function setBillboardText(part: BasePart, text: string)
+	local gui = part:FindFirstChild("Info")
+	if gui and gui:IsA("BillboardGui") then
+		local label = gui:FindFirstChild("Label")
+		if label and label:IsA("TextLabel") then
+			label.Text = text
+		end
+	end
+end
+
+local function attachBillboard(part: BasePart, text: string, width: number, height: number, offsetY: number)
+	local gui = Instance.new("BillboardGui")
+	gui.Name = "Info"
+	gui.Adornee = part
+	gui.Size = UDim2.fromOffset(width, height)
+	gui.StudsOffset = Vector3.new(0, offsetY, 0)
+	gui.AlwaysOnTop = true
+	gui.Parent = part
+
+	local label = Instance.new("TextLabel")
+	label.Name = "Label"
+	label.BackgroundTransparency = 1
+	label.Size = UDim2.fromScale(1, 1)
+	label.Font = Enum.Font.GothamBold
+	label.TextScaled = true
+	label.TextColor3 = Color3.new(1, 1, 1)
+	label.TextStrokeTransparency = 0.35
+	label.Text = text
+	label.Parent = gui
+end
+
+local function meteorLabel(def: AlienConfig.MeteorDef, hp: number): string
+	return string.format("%s\nHP %d/%d\nRequired Power %d", def.Name, math.max(hp, 0), def.MaxHP, def.MinPower)
+end
+
+local function randomPointInCrater(meteorSize: number): Vector3
+	local radius = 28
+	local dist = rng:NextNumber(4, radius)
+	local angle = rng:NextNumber(0, math.pi * 2)
+	return Vector3.new(math.cos(angle) * dist, 0.5 + meteorSize * 0.5, math.sin(angle) * dist)
+end
+
+local function countMeteors(): number
+	local n = 0
+	for _, child in getMeteorsFolder():GetChildren() do
+		if child:IsA("BasePart") then
+			n += 1
+		end
+	end
+	return n
+end
+
+local function spawnMeteor()
+	if countMeteors() >= AlienConfig.MaxMeteorsInCrater then
+		return
+	end
+	local def = AlienConfig.PickMeteor(function()
+		return rng:NextNumber()
+	end)
+	meteorSerial += 1
+
+	local meteor = Instance.new("Part")
+	meteor.Name = "Meteor_" .. tostring(meteorSerial)
+	meteor.Shape = Enum.PartType.Ball
+	meteor.Size = Vector3.new(def.Size, def.Size, def.Size)
+	meteor.Position = randomPointInCrater(def.Size)
+	meteor.Anchored = true
+	meteor.Color = toColor3(def.Color)
+	meteor.Material = Enum.Material.Slate
+	meteor:SetAttribute("MeteorType", def.Name)
+	meteor:SetAttribute("HP", def.MaxHP)
+	meteor:SetAttribute("MaxHP", def.MaxHP)
+	meteor:SetAttribute("MinPower", def.MinPower)
+	meteor:SetAttribute("LuckBonus", def.LuckBonus)
+	meteor.Parent = getMeteorsFolder()
+
+	attachBillboard(meteor, meteorLabel(def, def.MaxHP), 200, 72, def.Size * 0.7 + 1.5)
+end
+
+local function fillCrater()
+	while countMeteors() < AlienConfig.MaxMeteorsInCrater do
+		spawnMeteor()
+	end
+end
+
+local function clearPodVisual(pod: BasePart)
+	local existing = pod:FindFirstChild("AlienPlaceholder")
+	if existing then
+		existing:Destroy()
+	end
+end
+
+local function renderAlienInPod(player: Player, slot: number, alien: AlienConfig.RolledAlien)
+	local plot = PlayerStateService.GetPlotFolder(player)
+	if plot == nil then
+		return
+	end
+	local pods = plot:FindFirstChild("ContainmentPods")
+	if pods == nil then
+		return
+	end
+	local pod = pods:FindFirstChild("Pod_" .. tostring(slot))
+	if pod == nil or not pod:IsA("BasePart") then
+		return
+	end
+
+	clearPodVisual(pod)
+
+	local body = Instance.new("Part")
+	body.Name = "AlienPlaceholder"
+	body.Shape = Enum.PartType.Ball
+	local diameter = 1.6 * alien.Scale
+	body.Size = Vector3.new(diameter, diameter, diameter)
+	body.Color = toColor3(alien.Color)
+	body.Material = Enum.Material.Neon
+	body.Anchored = true
+	body.CanCollide = false
+	body.CFrame = pod.CFrame * CFrame.new(0, 2.4 + diameter * 0.35, 0)
+	body.Parent = pod
+
+	attachBillboard(body, AlienConfig.FormatBillboard(alien), 240, 48, diameter * 0.7 + 1.2)
+end
+
+local function restorePodVisuals(player: Player)
+	for slot = 1, AlienConfig.PodCount do
+		local alien = PlayerStateService.GetPodAlien(player, slot)
+		if alien then
+			renderAlienInPod(player, slot, alien)
+		end
+	end
+end
+
+local function clearUnownedPlotVisuals()
+	local plots = Workspace:FindFirstChild("BasePlots")
+	if plots == nil then
+		return
+	end
+	for _, plot in plots:GetChildren() do
+		if plot:IsA("Folder") then
+			local owner = plot:GetAttribute("OwnerUserId")
+			if owner == nil or owner == 0 then
+				local pods = plot:FindFirstChild("ContainmentPods")
+				if pods then
+					for slot = 1, AlienConfig.PodCount do
+						local pod = pods:FindFirstChild("Pod_" .. tostring(slot))
+						if pod and pod:IsA("BasePart") then
+							clearPodVisual(pod)
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+local function givePickaxe(player: Player)
+	local function hasPickaxe(container: Instance?): boolean
+		return container ~= nil and container:FindFirstChild("LaserPickaxe") ~= nil
+	end
+	if hasPickaxe(player:FindFirstChild("Backpack")) or hasPickaxe(player.Character) then
+		return
+	end
+
+	local tool = Instance.new("Tool")
+	tool.Name = "LaserPickaxe"
+	tool.CanBeDropped = false
+	tool.RequiresHandle = true
+	tool.ToolTip = "Mine nearby meteors"
+
+	local handle = Instance.new("Part")
+	handle.Name = "Handle"
+	handle.Size = Vector3.new(0.4, 3.2, 0.4)
+	handle.Color = Color3.fromRGB(90, 255, 140)
+	handle.Material = Enum.Material.Neon
+	handle.Parent = tool
+
+	local head = Instance.new("Part")
+	head.Name = "Head"
+	head.Size = Vector3.new(1.4, 0.4, 0.8)
+	head.Color = Color3.fromRGB(180, 255, 210)
+	head.Material = Enum.Material.Neon
+	head.CanCollide = false
+	head.Massless = true
+	head.Parent = tool
+
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0 = handle
+	weld.Part1 = head
+	weld.Parent = handle
+	head.CFrame = handle.CFrame * CFrame.new(0, 1.6, 0)
+
+	tool.Activated:Connect(function()
+		CraterService.TryMine(player)
+	end)
+
+	tool.Parent = player:WaitForChild("Backpack")
+end
+
+local function getRoot(player: Player): BasePart?
+	local character = player.Character
+	if character == nil then
+		return nil
+	end
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if root and root:IsA("BasePart") then
+		return root
+	end
+	return nil
+end
+
+local function nearestMeteor(origin: Vector3): BasePart?
+	local best: BasePart? = nil
+	local bestDist = AlienConfig.MineRangeStuds
+	for _, child in getMeteorsFolder():GetChildren() do
+		if child:IsA("BasePart") then
+			local dist = (child.Position - origin).Magnitude
+			if dist <= bestDist then
+				bestDist = dist
+				best = child
+			end
+		end
+	end
+	return best
+end
+
+function CraterService.TryMine(player: Player)
+	local now = os.clock()
+	local previous = lastSwing[player]
+	if previous and now - previous < 0.3 then
+		return
+	end
+	lastSwing[player] = now
+
+	local root = getRoot(player)
+	if root == nil then
+		return
+	end
+
+	local meteor = nearestMeteor(root.Position)
+	if meteor == nil then
+		return
+	end
+
+	local minPower = meteor:GetAttribute("MinPower")
+	local hp = meteor:GetAttribute("HP")
+	local maxHp = meteor:GetAttribute("MaxHP")
+	local meteorType = meteor:GetAttribute("MeteorType")
+	local luckBonus = meteor:GetAttribute("LuckBonus")
+	if
+		typeof(minPower) ~= "number"
+		or typeof(hp) ~= "number"
+		or typeof(maxHp) ~= "number"
+		or typeof(meteorType) ~= "string"
+	then
+		return
+	end
+
+	local power = PlayerStateService.GetMiningPower(player)
+	if power < minPower then
+		return
+	end
+
+	local nextHp = hp - power
+	meteor:SetAttribute("HP", nextHp)
+
+	local def = AlienConfig.GetMeteor(meteorType)
+	if def then
+		setBillboardText(meteor, meteorLabel(def, nextHp))
+	end
+
+	if nextHp > 0 then
+		return
+	end
+
+	local luck = if typeof(luckBonus) == "number" then luckBonus else 0
+	meteor:Destroy()
+
+	local rolled = AlienConfig.RollAlien(luck, function()
+		return rng:NextNumber()
+	end)
+	local slot = PlayerStateService.AddAlien(player, rolled)
+	if slot then
+		renderAlienInPod(player, slot, rolled)
+	end
+
+	task.delay(AlienConfig.MeteorRespawnDelaySeconds, function()
+		fillCrater()
+	end)
+end
+
+local function onPlayerReady(player: Player)
+	player.CharacterAdded:Connect(function()
+		task.defer(function()
+			givePickaxe(player)
+			restorePodVisuals(player)
+		end)
+	end)
+	if player.Character then
+		givePickaxe(player)
+		restorePodVisuals(player)
+	end
+end
+
+function CraterService.Init()
+	if started then
+		return
+	end
+	started = true
+
+	getMeteorsFolder()
+	fillCrater()
+
+	Players.PlayerAdded:Connect(onPlayerReady)
+	Players.PlayerRemoving:Connect(function(player)
+		-- PlayerStateService releases the plot first; clear visuals on any now-unowned plot.
+		clearUnownedPlotVisuals()
+		lastSwing[player] = nil
+	end)
+	for _, player in Players:GetPlayers() do
+		onPlayerReady(player)
+	end
+end
+
+return CraterService
