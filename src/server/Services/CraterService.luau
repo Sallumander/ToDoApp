@@ -7,8 +7,11 @@ local Workspace = game:GetService("Workspace")
 local TweenService = game:GetService("TweenService")
 
 local AlienConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"):WaitForChild("AlienConfig"))
+local RngJuiceConfig =
+	require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"):WaitForChild("RngJuiceConfig"))
 local BillboardConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("BillboardConfig"))
 local MineTargeting = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("MineTargeting"))
+local Remotes = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Remotes"))
 local PlayerStateService = require(script.Parent:WaitForChild("PlayerStateService"))
 
 local CraterService = {}
@@ -17,6 +20,14 @@ local started = false
 local rng = Random.new()
 local lastSwing: { [Player]: number } = {}
 local meteorSerial = 0
+local remotes: Remotes.RemoteSet? = nil
+
+local function getRemotes(): Remotes.RemoteSet
+	if remotes == nil then
+		remotes = Remotes.EnsureServer()
+	end
+	return remotes :: Remotes.RemoteSet
+end
 
 local function toColor3(color: AlienConfig.RGB): Color3
 	return Color3.fromRGB(color.R, color.G, color.B)
@@ -187,18 +198,18 @@ local function clearPodVisual(pod: BasePart)
 	end
 end
 
-local function renderAlienInPod(player: Player, slot: number, alien: AlienConfig.RolledAlien)
+local function renderAlienInPod(player: Player, slot: number, alien: AlienConfig.RolledAlien): Vector3?
 	local plot = PlayerStateService.GetPlotFolder(player)
 	if plot == nil then
-		return
+		return nil
 	end
 	local pods = plot:FindFirstChild("ContainmentPods")
 	if pods == nil then
-		return
+		return nil
 	end
 	local pod = pods:FindFirstChild("Pod_" .. tostring(slot))
 	if pod == nil or not pod:IsA("BasePart") then
-		return
+		return nil
 	end
 
 	clearPodVisual(pod)
@@ -215,6 +226,35 @@ local function renderAlienInPod(player: Player, slot: number, alien: AlienConfig
 	body.CFrame = pod.CFrame * CFrame.new(0, 2.4 + diameter * 0.35, 0)
 	body.Parent = pod
 
+	local profile = RngJuiceConfig.GetProfile(alien)
+	if profile.EffectiveRank >= 3 or profile.HasMutationAccent then
+		local light = Instance.new("PointLight")
+		light.Name = "AlienGlow"
+		light.Color = toColor3(profile.PrimaryColor)
+		light.Brightness = 0.6 + profile.EffectiveRank * 0.25
+		light.Range = 7 + profile.EffectiveRank * 1.5
+		light.Parent = body
+
+		local aura = Instance.new("ParticleEmitter")
+		aura.Name = "AlienAura"
+		aura.Color = ColorSequence.new(toColor3(profile.PrimaryColor), toColor3(profile.AccentColor))
+		aura.LightEmission = 1
+		aura.Rate = 4 + profile.EffectiveRank * 2
+		aura.Lifetime = NumberRange.new(0.7, 1.3)
+		aura.Speed = NumberRange.new(0.4, 1.3)
+		aura.SpreadAngle = Vector2.new(180, 180)
+		aura.Size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.14),
+			NumberSequenceKeypoint.new(0.6, 0.22),
+			NumberSequenceKeypoint.new(1, 0),
+		})
+		aura.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.2),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		aura.Parent = body
+	end
+
 	attachBillboard(
 		body,
 		"Info",
@@ -224,6 +264,8 @@ local function renderAlienInPod(player: Player, slot: number, alien: AlienConfig
 		diameter * 0.55 + 0.9,
 		BillboardConfig.AlienMaxDistance
 	)
+
+	return body.Position
 end
 
 local function restorePodVisuals(player: Player)
@@ -354,14 +396,14 @@ function CraterService.TryMine(player: Player)
 		return
 	end
 	if pick.Kind == "insufficient" then
-		print(
-			string.format(
-				"[Crater] %s needs MiningPower %s to mine nearby meteors (has %d)",
-				player.Name,
-				tostring(pick.RequiredPower),
-				power
-			)
-		)
+		local blocked = if pick.Id then meteorsById[pick.Id] else nil
+		local insufficientPayload: Remotes.MeteorHitPayload = {
+			Kind = "insufficient",
+			Position = if blocked then blocked.Position else root.Position,
+			RequiredPower = pick.RequiredPower,
+			CurrentPower = power,
+		}
+		getRemotes().MeteorHit:FireClient(player, insufficientPayload)
 		return
 	end
 
@@ -388,21 +430,35 @@ function CraterService.TryMine(player: Player)
 		return
 	end
 
+	local meteorPos = meteor.Position
 	local nextHp = hp - power
-	meteor:SetAttribute("HP", nextHp)
+	local cracked = nextHp <= 0
+	meteor:SetAttribute("HP", math.max(nextHp, 0))
 	pulseMeteor(meteor)
 
 	local def = AlienConfig.GetMeteor(meteorType)
+	local meteorColor: AlienConfig.RGB = if def then def.Color else { R = 180, G = 186, B = 204 }
 	if def then
 		setBillboardText(meteor, "Details", meteorDetailLabel(def, nextHp))
 	end
 
-	if nextHp > 0 then
+	local hitPayload: Remotes.MeteorHitPayload = {
+		Kind = "hit",
+		Position = meteorPos,
+		Color = meteorColor,
+		Damage = power,
+		HP = math.max(nextHp, 0),
+		MaxHP = maxHp,
+		Cracked = cracked,
+		MinerUserId = player.UserId,
+	}
+	getRemotes().MeteorHit:FireAllClients(hitPayload)
+
+	if not cracked then
 		return
 	end
 
 	local luck = if typeof(luckBonus) == "number" then luckBonus else 0
-	meteor:SetAttribute("HP", 0)
 	task.delay(0.08, function()
 		if meteor.Parent then
 			meteor:Destroy()
@@ -413,9 +469,25 @@ function CraterService.TryMine(player: Player)
 		return rng:NextNumber()
 	end)
 	local slot = PlayerStateService.AddAlien(player, rolled)
+	local podPos: Vector3? = nil
 	if slot then
-		renderAlienInPod(player, slot, rolled)
+		podPos = renderAlienInPod(player, slot, rolled)
 	end
+
+	local profile = RngJuiceConfig.GetProfile(rolled)
+	local rollPayload: Remotes.AlienRolledPayload = {
+		MinerUserId = player.UserId,
+		MinerName = player.DisplayName,
+		MeteorName = meteorType,
+		Position = meteorPos,
+		PodPosition = podPos,
+		PodSlot = slot,
+		Alien = rolled,
+		TierRank = profile.TierRank,
+		EffectiveRank = profile.EffectiveRank,
+		IsJackpot = profile.IsJackpot,
+	}
+	getRemotes().AlienRolled:FireAllClients(rollPayload)
 
 	task.delay(AlienConfig.MeteorRespawnDelaySeconds, function()
 		fillCrater()
@@ -441,6 +513,7 @@ function CraterService.Init()
 	end
 	started = true
 
+	getRemotes()
 	getMeteorsFolder()
 	fillCrater()
 
